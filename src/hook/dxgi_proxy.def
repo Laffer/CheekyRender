@@ -1,0 +1,23 @@
+LIBRARY dxgi
+
+EXPORTS
+    ApplyCompatResolutionQuirking=xrfb_forward_ApplyCompatResolutionQuirking
+    CompatString=xrfb_forward_CompatString
+    CompatValue=xrfb_forward_CompatValue
+    CreateDXGIFactory=xrfb_CreateDXGIFactory
+    CreateDXGIFactory1=xrfb_CreateDXGIFactory1
+    CreateDXGIFactory2=xrfb_CreateDXGIFactory2
+    DXGID3D10CreateDevice=xrfb_forward_DXGID3D10CreateDevice
+    DXGID3D10CreateLayeredDevice=xrfb_forward_DXGID3D10CreateLayeredDevice
+    DXGID3D10GetLayeredDeviceSize=xrfb_forward_DXGID3D10GetLayeredDeviceSize
+    DXGID3D10RegisterLayers=xrfb_forward_DXGID3D10RegisterLayers
+    DXGIDeclareAdapterRemovalSupport=xrfb_forward_DXGIDeclareAdapterRemovalSupport
+    DXGIDisableVBlankVirtualization=xrfb_forward_DXGIDisableVBlankVirtualization
+    DXGIDumpJournal=xrfb_forward_DXGIDumpJournal
+    DXGIGetDebugInterface1=xrfb_forward_DXGIGetDebugInterface1
+    DXGIReportAdapterConfiguration=xrfb_forward_DXGIReportAdapterConfiguration
+    PIXBeginCapture=xrfb_forward_PIXBeginCapture
+    PIXEndCapture=xrfb_forward_PIXEndCapture
+    PIXGetCaptureState=xrfb_forward_PIXGetCaptureState
+    SetAppCompatStringPointer=xrfb_SetAppCompatStringPointer
+    UpdateHMDEmulationStatus=xrfb_forward_UpdateHMDEmulationStatus

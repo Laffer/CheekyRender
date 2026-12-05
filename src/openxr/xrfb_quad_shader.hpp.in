@@ -1,0 +1,8 @@
+#pragma once
+
+namespace xrfb::openxr_host {
+
+inline constexpr char quad_shader_source[] = R"xrfb(
+@XRFB_QUAD_HLSL@)xrfb";
+
+}  // namespace xrfb::openxr_host

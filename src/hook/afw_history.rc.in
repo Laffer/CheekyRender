@@ -1,0 +1,2 @@
+101 RCDATA "@CMAKE_CURRENT_SOURCE_DIR@/src/hook/afw_shaders/AFWHistoryShaders.bin"
+102 RCDATA "@CMAKE_CURRENT_SOURCE_DIR@/src/hook/afw_shaders/AFWMaskShaders.bin"

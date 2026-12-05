@@ -1,0 +1,17 @@
+/build/
+/build-*/
+/.vs/
+/out/
+*.user
+*.suo
+*.VC.db
+*.VC.VC.opendb
+
+
+/apps/wpf-launcher/bin/
+/apps/wpf-launcher/obj/
+
+__pycache__/
+*.pyc
+/Testing/
+*.zip
