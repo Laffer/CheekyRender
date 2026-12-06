@@ -147,14 +147,60 @@ float2 ProjectionUv(float2 uv, out bool valid) {
     return uv;
 }
 
+float SegmentDistance(float2 p, float2 a, float2 b) {
+    const float2 pa = p - a;
+    const float2 ba = b - a;
+    const float h = saturate(dot(pa, ba) / dot(ba, ba));
+    return length(pa - ba * h);
+}
+
+// Menu cursor: Flags.y enables it, Reserved = (u, v, height, source aspect).
+// Arrow coordinates are in cursor heights with the hotspot at the origin.
+float3 ApplyMenuCursor(float3 color, float2 uv, float uvPixel) {
+    if (Flags.y == 0 || Reserved.z <= 0.0) {
+        return color;
+    }
+    const float2 p = (uv - Reserved.xy) * float2(Reserved.w, 1.0) / Reserved.z;
+    if (any(p < -0.1) || any(p > 1.1)) {
+        return color;
+    }
+    const float2 arrow[7] = {
+        float2(0.00, 0.00), float2(0.00, 0.80), float2(0.19, 0.62),
+        float2(0.32, 0.92), float2(0.44, 0.87), float2(0.31, 0.58),
+        float2(0.56, 0.58)
+    };
+    bool inside = false;
+    float distance = 1.0e6;
+    [unroll] for (int i = 0, j = 6; i < 7; j = i++) {
+        const float2 a = arrow[i];
+        const float2 b = arrow[j];
+        if ((a.y > p.y) != (b.y > p.y)) {
+            const float dy = b.y - a.y;
+            const float t = (p.y - a.y) / (abs(dy) > 1.0e-6 ? dy : 1.0);
+            if (p.x < lerp(a.x, b.x, t)) {
+                inside = !inside;
+            }
+        }
+        distance = min(distance, SegmentDistance(p, a, b));
+    }
+    const float pixel = max(uvPixel / Reserved.z, 1.0e-4);
+    const float outline = max(0.06, 1.5 * pixel);
+    const float signedDistance = inside ? -distance : distance;
+    const float shape = 1.0 - smoothstep(outline - pixel, outline + pixel, signedDistance);
+    const float fill = 1.0 - smoothstep(-outline - pixel, -outline + pixel, signedDistance);
+    const float3 cursor = lerp(float3(0.0, 0.0, 0.0), float3(1.0, 1.0, 1.0), fill);
+    return lerp(color, cursor, shape);
+}
+
 float4 ProjectionPixel(VertexOutput input) {
+    const float uvPixel = fwidth(input.uv.y);
     bool valid;
     const float2 uv = ProjectionUv(input.uv, valid);
     if (!valid) {
         return float4(0.0, 0.0, 0.0, 1.0);
     }
     const float3 color = SampleSource(uv);
-    return float4(ApplyColorGrade(color), 1.0);
+    return float4(ApplyMenuCursor(ApplyColorGrade(color), uv, uvPixel), 1.0);
 }
 
 float4 ProjectionPixelMain(VertexOutput input) : SV_Target {

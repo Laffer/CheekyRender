@@ -69,14 +69,17 @@ if (-not (Test-Path -LiteralPath $VsWhere)) {
 
 $InstallPath = & $VsWhere `
     -latest `
-    -version '[17.0,18.0)' `
+    -version '[17.0,19.0)' `
     -products '*' `
     -requires 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64' `
     -property installationPath
 
 if (-not $InstallPath) {
-    throw 'Visual Studio 2022 C++ Build Tools were not found.'
+    throw 'Visual Studio 2022 or 2026 C++ Build Tools were not found.'
 }
+
+$VsMajor = (& $VsWhere -path $InstallPath -property catalog_productLineVersion)
+$Generator = if ($VsMajor -eq '18') { 'Visual Studio 18 2026' } else { 'Visual Studio 17 2022' }
 
 $CMake = Join-Path $InstallPath `
     'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
@@ -115,7 +118,7 @@ if (Test-Path -LiteralPath (Join-Path $OpenXrSource 'CMakeLists.txt')) {
 & $CMake `
     -S $ProjectRoot `
     -B $BuildDirectory `
-    -G 'Visual Studio 17 2022' `
+    -G $Generator `
     -A x64 `
     "-DXRFB_BUILD_TESTS=$TestSetting" `
     "-DXRFB_BUILD_DXGI_DIAGNOSTICS=$TestSetting" `

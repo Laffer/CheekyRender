@@ -432,6 +432,86 @@ struct HostResourceTelemetrySnapshot {
     std::uint64_t identified_texture_bytes{};
 };
 
+// The game's OS cursor is a hardware overlay, so it is absent from the
+// captured backbuffer. Menus draw it from the game window's cursor position.
+class GameCursorTracker final {
+public:
+    [[nodiscard]] std::optional<std::array<float, 2>> query(
+        const std::uint32_t producer_pid
+    ) noexcept {
+        if (producer_pid == 0U) {
+            return std::nullopt;
+        }
+        const auto now = GetTickCount64();
+        if (producer_pid != pid_ || now >= next_search_ms_ ||
+            (window_ != nullptr && IsWindow(window_) == FALSE)) {
+            pid_ = producer_pid;
+            window_ = find_window(producer_pid);
+            next_search_ms_ = now + 2000U;
+        }
+        if (window_ == nullptr || IsIconic(window_) != FALSE) {
+            return std::nullopt;
+        }
+        CURSORINFO cursor{sizeof(CURSORINFO)};
+        if (GetCursorInfo(&cursor) == FALSE ||
+            (cursor.flags & CURSOR_SHOWING) == 0U) {
+            return std::nullopt;
+        }
+        RECT client{};
+        POINT origin{};
+        if (GetClientRect(window_, &client) == FALSE ||
+            ClientToScreen(window_, &origin) == FALSE ||
+            client.right <= 0 || client.bottom <= 0) {
+            return std::nullopt;
+        }
+        const auto u = static_cast<float>(cursor.ptScreenPos.x - origin.x) /
+            static_cast<float>(client.right);
+        const auto v = static_cast<float>(cursor.ptScreenPos.y - origin.y) /
+            static_cast<float>(client.bottom);
+        if (u < 0.0F || u > 1.0F || v < 0.0F || v > 1.0F) {
+            return std::nullopt;
+        }
+        return std::array<float, 2>{u, v};
+    }
+
+private:
+    struct Search {
+        DWORD pid{};
+        HWND best{};
+        LONGLONG best_area{};
+    };
+
+    static BOOL CALLBACK visit(HWND window, LPARAM parameter) noexcept {
+        auto& search = *reinterpret_cast<Search*>(parameter);
+        DWORD pid{};
+        GetWindowThreadProcessId(window, &pid);
+        if (pid != search.pid || IsWindowVisible(window) == FALSE ||
+            GetWindow(window, GW_OWNER) != nullptr) {
+            return TRUE;
+        }
+        RECT client{};
+        if (GetClientRect(window, &client) == FALSE) {
+            return TRUE;
+        }
+        const auto area = static_cast<LONGLONG>(client.right) * client.bottom;
+        if (search.best == nullptr || area > search.best_area) {
+            search.best = window;
+            search.best_area = area;
+        }
+        return TRUE;
+    }
+
+    [[nodiscard]] static HWND find_window(const std::uint32_t pid) noexcept {
+        Search search{pid};
+        EnumWindows(&GameCursorTracker::visit, reinterpret_cast<LPARAM>(&search));
+        return search.best;
+    }
+
+    std::uint32_t pid_{};
+    HWND window_{};
+    std::uint64_t next_search_ms_{};
+};
+
 class D3D12QuadRenderer {
 public:
     D3D12QuadRenderer(
@@ -846,6 +926,12 @@ public:
             color_grading_.filmic_toe = settings.color_filmic_toe;
             color_grading_.filmic_shoulder = settings.color_filmic_shoulder;
         }
+    }
+
+    void set_menu_cursor(
+        const std::optional<std::array<float, 2>>& cursor_uv
+    ) noexcept {
+        menu_cursor_uv_ = cursor_uv;
     }
 
     void set_render_options(
@@ -1820,6 +1906,13 @@ private:
         put_float(33U, color_grading_.highlights);
         put_float(34U, color_grading_.filmic_toe);
         put_float(35U, color_grading_.filmic_shoulder);
+        if (menu_cursor_uv_) {
+            constants[1] = 1U;
+            put_float(36U, (*menu_cursor_uv_)[0]);
+            put_float(37U, (*menu_cursor_uv_)[1]);
+            put_float(38U, menu_cursor_height);
+            put_float(39U, source_aspect());
+        }
         const auto& region = active_output_regions_[selected_source];
         const bool regional = region.context_width != 0U;
         constants[3] = regional ? (region.focus_width != 0U ? 1U : 2U) : (output_layout_.enabled() ? 1U : 0U);
@@ -2965,6 +3058,9 @@ private:
     std::array<ComPtr<ID3D12Resource>, hud_layer_slot_count> hud_textures_;
     ComPtr<ID3D12Fence> hud_fence_;
     std::uint32_t hud_producer_pid_{}, hud_swapchain_id_{};
+    // Cursor height as a fraction of the source image height.
+    static constexpr float menu_cursor_height = 0.035F;
+    std::optional<std::array<float, 2>> menu_cursor_uv_;
     std::uint64_t hud_generation_{}, hud_last_generation_{}, hud_next_open_ms_{};
     std::optional<std::uint32_t> hud_slot_, hud_last_slot_;
     std::array<CommandContext, command_context_count> command_contexts_{};
@@ -3924,6 +4020,11 @@ public:
                 if (shared_mono_projection) {
                     for (auto& view : submitted_views) view.fov = renderer_->shared_mono_fov();
                 }
+                renderer_->set_menu_cursor(
+                    current_game_state_ != GameState::driving
+                        ? menu_cursor_.query(transport_frame.producer_pid)
+                        : std::nullopt
+                );
                 renderer_->render(image_index, submitted_views,
                     frame_state.predictedDisplayTime, hud_image_index);
                 if (trace_display_phase) {
@@ -5332,6 +5433,7 @@ private:
     bool views_valid_{};
     GameState current_game_state_{GameState::unknown};
     float current_menu_scale_{0.5F};
+    GameCursorTracker menu_cursor_;
     float current_menu_distance_m_{3.0F};
     std::uint64_t last_submitted_pair_id_{};
     std::uint64_t afr_fresh_submissions_{};
