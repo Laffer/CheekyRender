@@ -989,20 +989,28 @@ void temporal_parameter(void* self,bool forward) noexcept {
     };
     try {
         const auto guide=fh6::view_history::upload_history();
-        if(!id.found || !id.token.valid || !guide.camera.found || guide.reset ||
-           guide.interval!=fh6::view_history::MotionInterval::same_eye ||
-           guide.camera.render_id!=id.render_id || guide.camera.eye!=id.eye ||
+        if(history_requested)shadow_diag(sd_calls);
+        const auto guide_reject=[&](ShadowDiag reason){if(history_requested)shadow_diag(reason);reject(result);};
+        if(!id.found || !id.token.valid){guide_reject(sd_identity);return;}
+        if(!guide.camera.found){guide_reject(sd_guide_missing);return;}
+        if(guide.reset){guide_reject(sd_guide_reset);return;}
+        if(guide.interval!=fh6::view_history::MotionInterval::same_eye){guide_reject(sd_guide_interval);return;}
+        if(guide.camera.render_id!=id.render_id || guide.camera.eye!=id.eye ||
            guide.camera.token.index!=id.token.index || guide.camera.token.pointer!=id.token.pointer) {
-            reject(result);return;
+            guide_reject(sd_guide_owner);return;
         }
         // Native handles encode descriptor type/index/offset. The tables and
         // NVIDIA CBV encoding below were verified in the inspected upload path.
         // Reject other descriptor encodings rather than interpreting them.
         UINT64 handle{},stride{},start{};
         const auto object=reinterpret_cast<std::uintptr_t>(self);
-        if(!guarded_read(object+(forward?0xA8:0x80),&handle,8) || (handle&0xFF)!=9 ||
-           !guarded_read(native_abi.strides+8,&stride,8) || stride!=32 ||
+        if(!guarded_read(object+(forward?0xA8:0x80),&handle,8) || (handle&0xFF)!=9) {
+            if(history_requested)shadow_diag(sd_bad_handle);
+            reject(bad_descriptor);return;
+        }
+        if(!guarded_read(native_abi.strides+8,&stride,8) || stride!=32 ||
            !guarded_read(native_abi.starts+8,&start,8) || !start) {
+            if(history_requested)shadow_diag(sd_bad_stride_start);
             reject(bad_descriptor);return;
         }
         const UINT64 index=((handle&0xFFFFFFFFU)>>8)+((handle>>32)>>15);
@@ -1014,6 +1022,7 @@ void temporal_parameter(void* self,bool forward) noexcept {
         if(!guarded_read(descriptor_address,&descriptor,sizeof(descriptor)) ||
            descriptor.encoding!=0x1BCB6B7D || descriptor.size!=allocation_size ||
            !descriptor.gpu || (descriptor.gpu&255U)) {
+            if(history_requested)shadow_diag(sd_bad_packet);
             reject(bad_descriptor);return;
         }
         gpu=descriptor.gpu;
