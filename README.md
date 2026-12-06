@@ -1,7 +1,12 @@
 # CheekyRender (Laffer fork)
 
 This is a fork of [ClarkCheekyKent/CheekyRender](https://github.com/ClarkCheekyKent/CheekyRender),
-the OpenXR VR mod for Forza Horizon 6. Everything about the base mod (render
+the OpenXR VR mod for Forza Horizon 6.
+
+**Based on CheekyRender v0.2.3** (upstream commit
+[`acc4ece`](https://github.com/ClarkCheekyKent/CheekyRender/commit/acc4ece), 2026-12-05).
+
+Everything about the base mod (render
 modes, launcher, setup, profiles, licensing) is documented in the
 [upstream README](https://github.com/ClarkCheekyKent/CheekyRender#readme).
 
