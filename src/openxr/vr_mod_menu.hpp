@@ -1,6 +1,6 @@
 #pragma once
 
-// In-headset mod menu. Alt+Shift+M toggles a world-locked panel; while it is
+// In-headset mod menu. The key left of "1" toggles a world-locked panel; while it is
 // open a low-level input hook keeps mouse input away from the game and drives a
 // panel cursor instead. Edits go to the launcher controller through the same
 // WM_COPYDATA "key=value" channel as the WPF launcher, so validation,
@@ -220,6 +220,7 @@ public:
 
 private:
     static constexpr UINT close_message = WM_APP + 0x4D;
+    static constexpr DWORD toggle_scan_code = 0x29;
 
     static std::atomic<MenuInput*>& instance() {
         static std::atomic<MenuInput*> value{nullptr};
@@ -273,16 +274,21 @@ private:
             const auto* key = reinterpret_cast<const KBDLLHOOKSTRUCT*>(data);
             const bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
             const bool up = message == WM_KEYUP || message == WM_SYSKEYUP;
-            if (key->vkCode == 'M') {
-                const bool chord = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0 &&
-                                   (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
-                if (down && (chord || self->swallow_m_)) {
-                    if (!self->swallow_m_) self->set_open(!self->open_.load());
-                    self->swallow_m_ = true;
+            // Scan code 0x29 is the physical key left of "1" on every layout
+            // (backtick/tilde on US, section sign on Nordic, caret on German).
+            // Ctrl/Alt chords pass through to other applications.
+            if (key->scanCode == toggle_scan_code &&
+                (key->flags & (LLKHF_EXTENDED | LLKHF_INJECTED)) == 0U) {
+                const bool modified = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0 ||
+                                      (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+                if (down && (!modified || self->swallow_toggle_)) {
+                    // Auto-repeat while held must not toggle again.
+                    if (!self->swallow_toggle_) self->set_open(!self->open_.load());
+                    self->swallow_toggle_ = true;
                     return 1;
                 }
-                if (up && self->swallow_m_) {
-                    self->swallow_m_ = false;
+                if (up && self->swallow_toggle_) {
+                    self->swallow_toggle_ = false;
                     return 1;
                 }
             }
@@ -354,7 +360,7 @@ private:
     std::atomic<bool> hooks_ready_{false};
     std::atomic<bool> open_{false};
     std::atomic<std::uint64_t> last_poll_ms_{0};
-    bool swallow_m_{};
+    bool swallow_toggle_{};
     POINT saved_cursor_{};
     std::mutex mutex_;
     std::uint64_t open_generation_{};
@@ -953,7 +959,7 @@ private:
 
         canvas.fill({0, footer_top, panel_width, panel_height}, bar);
         const std::wstring status = connected_
-            ? L"Alt+Shift+M or Esc closes  \u00B7  wheel or \u2212/+ for fine steps  \u00B7  saved to launcher"
+            ? L"` / ~ key or Esc closes  \u00B7  wheel or \u2212/+ for fine steps  \u00B7  saved to launcher"
             : L"Launcher not running: changes are not applied. Start CheekyRender on the desktop.";
         canvas.text(status, {24, footer_top, panel_width - 24, panel_height}, small_font.handle,
                     connected_ ? dim : RGB(255, 170, 90), DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);

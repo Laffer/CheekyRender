@@ -4186,7 +4186,7 @@ public:
                 try {
                     if (!mod_menu_) {
                         mod_menu_ = std::make_unique<mod_menu::VrModMenu>();
-                        std::cout << "VR mod menu: press Alt+Shift+M in game to open" << std::endl;
+                        std::cout << "VR mod menu: press the key left of 1 (` / ~) in game to open" << std::endl;
                     }
                     mod_menu_->frame(session_, device_.Get(), queue_.Get(), local_space_,
                         last_head_pose_, layers.data(), layer_count,
