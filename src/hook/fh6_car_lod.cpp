@@ -554,6 +554,7 @@ DWORD WINAPI car_lod_worker(void*) noexcept {
     std::vector<LocatedLodControls> controls;
     RequestedLodSettings last_request{};
     bool has_last_request{};
+    unsigned scan_misses{};
     try {
         if (WaitForSingleObject(worker_stop_event, 5000U) != WAIT_TIMEOUT) {
             return 0U;
@@ -626,8 +627,12 @@ DWORD WINAPI car_lod_worker(void*) noexcept {
                         0U,
                         1U
                     );
-                    emit("FH6 vehicle LOD controls not found; retrying");
+                    // The controls only exist once the open world has loaded, so
+                    // misses during startup are expected; log sparsely.
+                    if (scan_misses++ % 30U == 0U)
+                        emit("FH6 vehicle LOD controls not loaded yet (normal until the open world loads); retrying");
                 } else {
+                    scan_misses = 0U;
                     emit("FH6 vehicle LOD controls located and verified");
                     has_last_request = false;
                 }
