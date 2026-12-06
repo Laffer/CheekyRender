@@ -974,33 +974,42 @@ void temporal_report(UINT result,bool forward,UINT64 gpu,float previous,Identity
         temporal_results[4].load(),temporal_results[5].load(),temporal_results[6].load());
     temporal_log(line);
 }
-// Steam FH6 rejects the descriptor stride/start arrays resolved relative to a
-// flag byte. Dump the surrounding globals once so the right layout can be found.
-void dump_descriptor_globals(UINT64 stride,UINT64 start) noexcept {
-    static std::atomic<bool> dumped{};
-    if(!temporal_log || dumped.exchange(true))return;
-    char line[1024]{};
-    std::snprintf(line,sizeof(line),"Descriptor globals: strides rva=0x%llX starts rva=0x%llX strides[1]=%llu starts[1]=0x%llX",
-        static_cast<unsigned long long>(native_abi.strides-temporal_base),
-        static_cast<unsigned long long>(native_abi.starts-temporal_base),
-        static_cast<unsigned long long>(stride),static_cast<unsigned long long>(start));
-    temporal_log(line);
-    // Flag byte is starts-4. Dump qwords from flag-0x200 to flag+0x400 (non-zero only).
-    try {
-    const auto flag=native_abi.starts-4;
-    const auto begin=(flag-0x200)&~std::uintptr_t{7};
-    std::string row;
-    for(std::uintptr_t a=begin;a<flag+0x400;a+=8) {
-        UINT64 value{};
-        if(!guarded_read(a,&value,8) || !value)continue;
-        char item[64]{};
-        std::snprintf(item,sizeof(item)," %+lld:%llX",static_cast<long long>(a)-static_cast<long long>(flag),
-            static_cast<unsigned long long>(value));
-        row+=item;
-        if(row.size()>700) {temporal_log(("Descriptor globals (flag-relative):"+row).c_str());row.clear();}
+// The descriptor stride table is a qword array {0,32,32,32,32,32,8}, one entry
+// per native descriptor kind. The reference build keeps it 116 bytes after the
+// signature's flag byte; Steam 6.498.592.0 keeps it 84 bytes before. Find it by
+// content near the starts table instead of trusting the fixed offset.
+bool stride_table_at(std::uintptr_t address) noexcept {
+    UINT64 table[7]{};
+    if(!address || !guarded_read(address,table,sizeof(table)))return false;
+    if(table[0]!=0 || table[6]!=8)return false;
+    for(UINT i=1;i<6;++i) if(table[i]!=32)return false;
+    return true;
+}
+// Returns true when native_abi.strides is a valid table, relocating it once.
+bool locate_descriptor_strides() noexcept {
+    static std::atomic<bool> relocated{};
+    if(relocated.load(std::memory_order_acquire))return true;
+    if(stride_table_at(native_abi.strides)){relocated.store(true,std::memory_order_release);return true;}
+    // Rate-limited: the table is filled in by the game after startup.
+    static std::atomic<ULONGLONG> next_try{};
+    const auto now=GetTickCount64();
+    if(now<next_try.load(std::memory_order_relaxed))return false;
+    next_try.store(now+1000,std::memory_order_relaxed);
+    std::uintptr_t found{};UINT matches{};
+    for(std::uintptr_t a=native_abi.starts-0x200;a<=native_abi.starts+0x200;a+=8)
+        if(stride_table_at(a)){found=a;++matches;}
+    UINT64 start{};
+    if(matches!=1 || !guarded_read(native_abi.starts+8,&start,8) || !start)return false;
+    std::atomic_ref<std::uintptr_t>{native_abi.strides}.store(found,std::memory_order_release);
+    relocated.store(true,std::memory_order_release);
+    if(temporal_log) {
+        char line[200]{};
+        std::snprintf(line,sizeof(line),"Native shadow descriptor strides relocated: rva=0x%llX (starts%+lld)",
+            static_cast<unsigned long long>(found-temporal_base),
+            static_cast<long long>(found)-static_cast<long long>(native_abi.starts));
+        temporal_log(line);
     }
-    if(!row.empty())temporal_log(("Descriptor globals (flag-relative):"+row).c_str());
-    }catch(...){}
+    return true;
 }
 void temporal_parameter(void* self,bool forward) noexcept {
     const bool requested=temporal_experiment_requested();
@@ -1036,10 +1045,10 @@ void temporal_parameter(void* self,bool forward) noexcept {
             if(history_requested)shadow_diag(sd_bad_handle);
             reject(bad_descriptor);return;
         }
-        if(!guarded_read(native_abi.strides+8,&stride,8) || stride!=32 ||
+        if(!locate_descriptor_strides() ||
+           !guarded_read(native_abi.strides+8,&stride,8) || stride!=32 ||
            !guarded_read(native_abi.starts+8,&start,8) || !start) {
             if(history_requested)shadow_diag(sd_bad_stride_start);
-            dump_descriptor_globals(stride,start);
             reject(bad_descriptor);return;
         }
         const UINT64 index=((handle&0xFFFFFFFFU)>>8)+((handle>>32)>>15);
