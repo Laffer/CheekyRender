@@ -22,6 +22,7 @@
 #include <cstring>
 #include <cwchar>
 #include <fstream>
+#include <iostream>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -221,6 +222,7 @@ public:
 private:
     static constexpr UINT close_message = WM_APP + 0x4D;
     static constexpr DWORD toggle_scan_code = 0x29;
+    static constexpr long max_event_delta = 300;
 
     static std::atomic<MenuInput*>& instance() {
         static std::atomic<MenuInput*> value{nullptr};
@@ -230,14 +232,16 @@ private:
     void set_open(bool open) {
         if (open_.load() == open) return;
         if (open) {
+            // Physical-pixel APIs match MSLLHOOKSTRUCT::pt under any display scaling.
             POINT cursor{};
-            GetCursorPos(&cursor);
+            GetPhysicalCursorPos(&cursor);
             saved_cursor_ = cursor;
+            moves_ = 0; sum_dx_ = 0; sum_dy_ = 0; capped_ = 0;
             // Park the real cursor away from screen edges so deltas are never clamped.
             MONITORINFO monitor{sizeof(MONITORINFO)};
             if (GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY), &monitor)) {
-                SetCursorPos((monitor.rcMonitor.left + monitor.rcMonitor.right) / 2,
-                             (monitor.rcMonitor.top + monitor.rcMonitor.bottom) / 2);
+                SetPhysicalCursorPos((monitor.rcMonitor.left + monitor.rcMonitor.right) / 2,
+                                     (monitor.rcMonitor.top + monitor.rcMonitor.bottom) / 2);
             }
             {
                 std::lock_guard lock{mutex_};
@@ -254,7 +258,9 @@ private:
                 if (left_down_) events_.push_back({Event::Type::up, x_, y_});
                 left_down_ = false;
             }
-            SetCursorPos(saved_cursor_.x, saved_cursor_.y);
+            SetPhysicalCursorPos(saved_cursor_.x, saved_cursor_.y);
+            std::cout << "VR mod menu closed: mouse moves=" << moves_ << " sum dx=" << sum_dx_
+                      << " dy=" << sum_dy_ << " capped=" << capped_ << std::endl;
         }
     }
 
@@ -307,10 +313,19 @@ private:
             std::lock_guard lock{self->mutex_};
             switch (message) {
             case WM_MOUSEMOVE: {
+                // Moves are swallowed, so the real cursor stays put and pt is
+                // the would-be position: the difference is this event's delta.
                 POINT current{};
-                GetCursorPos(&current);
-                self->x_ = std::clamp(self->x_ + static_cast<float>(mouse->pt.x - current.x), 0.0F, self->width_ - 1.0F);
-                self->y_ = std::clamp(self->y_ + static_cast<float>(mouse->pt.y - current.y), 0.0F, self->height_ - 1.0F);
+                GetPhysicalCursorPos(&current);
+                long dx = mouse->pt.x - current.x, dy = mouse->pt.y - current.y;
+                if (std::labs(dx) > max_event_delta || std::labs(dy) > max_event_delta) {
+                    ++self->capped_;
+                    dx = std::clamp(dx, -max_event_delta, max_event_delta);
+                    dy = std::clamp(dy, -max_event_delta, max_event_delta);
+                }
+                ++self->moves_; self->sum_dx_ += dx; self->sum_dy_ += dy;
+                self->x_ = std::clamp(self->x_ + static_cast<float>(dx), 0.0F, self->width_ - 1.0F);
+                self->y_ = std::clamp(self->y_ + static_cast<float>(dy), 0.0F, self->height_ - 1.0F);
                 break;
             }
             case WM_LBUTTONDOWN:
@@ -334,7 +349,7 @@ private:
 
     void run() {
         thread_id_.store(GetCurrentThreadId());
-        // Hook coordinates are physical; keep GetCursorPos in the same space.
+        // Keeps monitor rectangles in physical pixels for parking the cursor.
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         MSG message{};
         PeekMessageW(&message, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
@@ -362,6 +377,7 @@ private:
     std::atomic<std::uint64_t> last_poll_ms_{0};
     bool swallow_toggle_{};
     POINT saved_cursor_{};
+    long long moves_{}, sum_dx_{}, sum_dy_{}, capped_{};
     std::mutex mutex_;
     std::uint64_t open_generation_{};
     float x_{}, y_{};
@@ -486,7 +502,7 @@ inline const std::vector<Section>& sections() {
             {L"colorFilmicToe", L"Filmic toe", Kind::slider, 0.0, 1.0, 0.01},
             {L"colorFilmicShoulder", L"Filmic shoulder", Kind::slider, 0.0, 1.0, 0.01},
         }},
-        {L"Foveated rendering", {
+        {L"Foveation", {
             {L"vrsMode", L"VRS mode", Kind::option, 0, 1, 1},
             {L"vrsCenterWidth", L"Center width", Kind::slider, 0.05, 1.0, 0.01},
             {L"vrsCenterHeight", L"Center height", Kind::slider, 0.05, 1.0, 0.01},
@@ -819,6 +835,11 @@ private:
     }
 
     // ------------------------------------------------------------------ drawing
+    // Racing-festival look: dark stripes, hot-pink to orange accents, slanted
+    // tiles and bold italic type. Geometry matches layout() exactly.
+    static constexpr COLORREF pink = RGB(255, 22, 122), orange = RGB(255, 128, 32);
+    static constexpr int skew = 14;
+
     struct Canvas {
         HDC dc{CreateCompatibleDC(nullptr)};
         HBITMAP bitmap{};
@@ -847,6 +868,42 @@ private:
             SetDCBrushColor(dc, color);
             FillRect(dc, &rect, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
         }
+        void polygon(const POINT* points, int count, COLORREF color) const {
+            SetDCBrushColor(dc, color);
+            SetDCPenColor(dc, color);
+            const auto old_brush = SelectObject(dc, GetStockObject(DC_BRUSH));
+            const auto old_pen = SelectObject(dc, GetStockObject(DC_PEN));
+            Polygon(dc, points, count);
+            SelectObject(dc, old_pen);
+            SelectObject(dc, old_brush);
+        }
+        // Parallelogram leaning right, kept inside rect.
+        void slant(RECT r, COLORREF color, int lean = skew) const {
+            const POINT points[4]{{r.left + lean, r.top}, {r.right, r.top}, {r.right - lean, r.bottom}, {r.left, r.bottom}};
+            polygon(points, 4, color);
+        }
+        static COLORREF mix(COLORREF a, COLORREF b, double t) {
+            const auto channel = [t](int x, int y) { return static_cast<BYTE>(std::lround(x + (y - x) * t)); };
+            return RGB(channel(GetRValue(a), GetRValue(b)), channel(GetGValue(a), GetGValue(b)),
+                       channel(GetBValue(a), GetBValue(b)));
+        }
+        // Horizontal gradient clipped to a slanted tile.
+        void slant_gradient(RECT r, COLORREF from, COLORREF to, int lean = skew) const {
+            const POINT points[4]{{r.left + lean, r.top}, {r.right, r.top}, {r.right - lean, r.bottom}, {r.left, r.bottom}};
+            const auto region = CreatePolygonRgn(points, 4, WINDING);
+            SelectClipRgn(dc, region);
+            const int width = (std::max)(1, static_cast<int>(r.right - r.left));
+            for (int x = r.left; x < r.right; x += 2)
+                fill({x, r.top, x + 2, r.bottom}, mix(from, to, static_cast<double>(x - r.left) / width));
+            SelectClipRgn(dc, nullptr);
+            DeleteObject(region);
+        }
+        void gradient(RECT r, COLORREF from, COLORREF to) const {
+            const int width = (std::max)(1, static_cast<int>(r.right - r.left));
+            for (int x = r.left; x < r.right; x += 2)
+                fill({x, r.top, (std::min)(x + 2, static_cast<int>(r.right)), r.bottom},
+                     mix(from, to, static_cast<double>(x - r.left) / width));
+        }
         void round(RECT rect, COLORREF color, int radius) const {
             SetDCBrushColor(dc, color);
             SetDCPenColor(dc, color);
@@ -866,9 +923,9 @@ private:
 
     struct Font {
         HFONT handle;
-        Font(int size, int weight)
-            : handle(CreateFontW(-size, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                  OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI")) {
+        Font(int size, int weight, bool italic, const wchar_t* face = L"Segoe UI")
+            : handle(CreateFontW(-size, 0, 0, 0, weight, italic ? TRUE : FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                  OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, face)) {
             if (!handle) throw std::runtime_error("VR menu font unavailable");
         }
         ~Font() { DeleteObject(handle); }
@@ -876,93 +933,122 @@ private:
         Font& operator=(const Font&) = delete;
     };
 
+    [[nodiscard]] static std::wstring upper(std::wstring value) {
+        if (!value.empty()) CharUpperBuffW(value.data(), static_cast<DWORD>(value.size()));
+        return value;
+    }
+
     [[nodiscard]] bool hovering(Target target, int index) const {
         return hover_ && hover_->first == target && hover_->second == index;
     }
 
     [[nodiscard]] std::vector<std::uint32_t> rasterize() const {
-        constexpr COLORREF background = RGB(22, 24, 29), bar = RGB(34, 38, 47), panel = RGB(30, 33, 40);
-        constexpr COLORREF button = RGB(52, 58, 70), button_hover = RGB(74, 82, 100);
-        constexpr COLORREF accent = RGB(66, 135, 240), text = RGB(236, 238, 242), dim = RGB(150, 156, 168);
+        constexpr COLORREF text = RGB(250, 248, 252), dim = RGB(170, 162, 190), value_color = RGB(255, 150, 196);
+        constexpr COLORREF tile = RGB(34, 30, 50), tile_hover = RGB(58, 46, 84), row_color = RGB(26, 23, 40);
+        constexpr COLORREF row_hover = RGB(38, 32, 58), track_color = RGB(58, 52, 80);
         Canvas canvas(panel_width, panel_height);
-        const Font title(34, FW_SEMIBOLD), label(25, FW_NORMAL), small_font(21, FW_NORMAL), bold(25, FW_SEMIBOLD);
-        canvas.fill({0, 0, panel_width, panel_height}, background);
-        canvas.fill({0, 0, panel_width, title_height}, bar);
-        canvas.text(L"CheekyRender", {24, 0, 400, title_height}, title.handle, text, DT_VCENTER | DT_LEFT);
-        canvas.round({740, 14, 920, 62}, hovering(Target::recenter, 0) ? button_hover : button, 12);
-        canvas.text(L"Recenter", {740, 14, 920, 62}, bold.handle, text, DT_VCENTER | DT_CENTER);
-        canvas.round({940, 14, 1004, 62}, hovering(Target::close, 0) ? RGB(190, 60, 60) : button, 12);
-        canvas.text(L"\u2715", {940, 14, 1004, 62}, bold.handle, text, DT_VCENTER | DT_CENTER);
+        const Font title(40, FW_BLACK, true), tab(25, FW_BOLD, true), label(25, FW_SEMIBOLD, false);
+        const Font value_font(25, FW_BOLD, true), button(25, FW_BOLD, true), small_font(20, FW_SEMIBOLD, true);
 
+        // Background: dark violet with faint diagonal racing stripes.
+        canvas.fill({0, 0, panel_width, panel_height}, RGB(16, 14, 26));
+        for (int x = -static_cast<int>(panel_height); x < static_cast<int>(panel_width); x += 36) {
+            const POINT stripe[4]{{x, panel_height}, {x + 12, panel_height},
+                                  {x + 12 + static_cast<int>(panel_height) / 2, 0}, {x + static_cast<int>(panel_height) / 2, 0}};
+            canvas.polygon(stripe, 4, RGB(20, 18, 32));
+        }
+
+        // Header with a slanted gradient badge behind the title.
+        canvas.fill({0, 0, panel_width, title_height}, RGB(12, 10, 20));
+        canvas.slant_gradient({-20, 0, 430, title_height}, pink, orange, 26);
+        canvas.text(L"CHEEKYRENDER", {24, 0, 420, title_height}, title.handle, text, DT_VCENTER | DT_LEFT);
+        canvas.gradient({0, title_height - 4, panel_width, title_height}, pink, orange);
+        const RECT recenter{740, 14, 920, 62}, close{940, 14, 1004, 62};
+        if (hovering(Target::recenter, 0)) canvas.slant_gradient(recenter, pink, orange);
+        else canvas.slant(recenter, tile);
+        canvas.text(L"RECENTER", recenter, button.handle, text, DT_VCENTER | DT_CENTER);
+        canvas.slant(close, hovering(Target::close, 0) ? RGB(220, 40, 70) : tile);
+        canvas.text(L"\u2715", close, button.handle, text, DT_VCENTER | DT_CENTER);
+
+        // Section tiles.
         const auto& all = sections();
         for (int i = 0; i < static_cast<int>(all.size()); ++i) {
             const RECT rect{16, row_top + i * 72, 284, row_top + i * 72 + 62};
-            canvas.round(rect, i == section_ ? accent : hovering(Target::tab, i) ? button_hover : panel, 12);
-            canvas.text(all[static_cast<std::size_t>(i)].name, {rect.left + 18, rect.top, rect.right, rect.bottom},
-                        bold.handle, text, DT_VCENTER | DT_LEFT);
+            if (i == section_) canvas.slant_gradient(rect, pink, orange);
+            else canvas.slant(rect, hovering(Target::tab, i) ? tile_hover : tile);
+            canvas.text(upper(all[static_cast<std::size_t>(i)].name), {rect.left + 26, rect.top, rect.right - 10, rect.bottom},
+                        tab.handle, text, DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+            if (i == section_)
+                canvas.text(L"\u25B6", {rect.right - 44, rect.top, rect.right - 16, rect.bottom}, small_font.handle, text,
+                            DT_VCENTER | DT_CENTER);
         }
 
+        // Rows.
         const auto& items = all[static_cast<std::size_t>(section_)].items;
         for (int i = 0; i < static_cast<int>(items.size()); ++i) {
             const auto& item = items[static_cast<std::size_t>(i)];
             const auto row = row_rect(i);
-            canvas.round(row, hover_row_ == i ? RGB(40, 44, 54) : panel, 12);
+            const bool hot = hover_row_ == i;
+            canvas.fill(row, hot ? row_hover : row_color);
+            canvas.fill({row.left, row.top, row.left + 5, row.bottom}, hot ? pink : RGB(70, 50, 96));
             switch (item.kind) {
             case Kind::slider: {
                 const double value = number(item);
                 wchar_t formatted[48]{};
                 std::swprintf(formatted, 48, L"%.*f", decimals(item.step), value);
-                canvas.text(item.title, {row.left + 14, row.top + 4, row.right - 220, row.top + 40}, label.handle, text,
+                canvas.text(item.title, {row.left + 18, row.top + 4, row.right - 220, row.top + 40}, label.handle, text,
                             DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
-                canvas.text(formatted, {row.right - 220, row.top + 4, row.right - 14, row.top + 40}, label.handle,
-                            RGB(150, 195, 255), DT_VCENTER | DT_RIGHT);
+                canvas.text(formatted, {row.right - 220, row.top + 4, row.right - 14, row.top + 40}, value_font.handle,
+                            value_color, DT_VCENTER | DT_RIGHT);
                 const auto track = track_rect(i);
-                canvas.round(track, RGB(62, 66, 78), 10);
+                canvas.slant(track, track_color, 6);
                 const double t = (value - item.min) / (item.max - item.min);
                 const int knob = track.left + static_cast<int>(std::lround(t * (track.right - track.left)));
-                canvas.round({track.left, track.top, (std::max)(knob, static_cast<int>(track.left) + 10), track.bottom}, accent, 10);
+                if (knob > track.left + 8)
+                    canvas.slant_gradient({track.left, track.top, knob, track.bottom}, pink, orange, 6);
                 const bool active = drag_ == i || hovering(Target::track, i);
-                const int radius = active ? 15 : 12;
-                canvas.round({knob - radius, (track.top + track.bottom) / 2 - radius, knob + radius,
-                              (track.top + track.bottom) / 2 + radius}, RGB(245, 247, 250), radius * 2);
+                const int half = active ? 15 : 12, mid = (track.top + track.bottom) / 2;
+                canvas.slant({knob - half, mid - half - 2, knob + half, mid + half + 2}, active ? pink : RGB(255, 255, 255), 6);
+                canvas.slant({knob - half + 4, mid - half + 2, knob + half - 4, mid + half - 2}, RGB(255, 255, 255), 5);
                 const RECT minus{row.right - 104, row.top + 34, row.right - 58, row.bottom - 4};
                 const RECT plus{row.right - 50, row.top + 34, row.right - 4, row.bottom - 4};
-                canvas.round(minus, hovering(Target::minus, i) ? button_hover : button, 10);
-                canvas.round(plus, hovering(Target::plus, i) ? button_hover : button, 10);
-                canvas.text(L"\u2212", minus, bold.handle, text, DT_VCENTER | DT_CENTER);
-                canvas.text(L"+", plus, bold.handle, text, DT_VCENTER | DT_CENTER);
+                canvas.slant(minus, hovering(Target::minus, i) ? pink : tile, 8);
+                canvas.slant(plus, hovering(Target::plus, i) ? pink : tile, 8);
+                canvas.text(L"\u2212", minus, button.handle, text, DT_VCENTER | DT_CENTER);
+                canvas.text(L"+", plus, button.handle, text, DT_VCENTER | DT_CENTER);
                 break;
             }
             case Kind::toggle: {
                 const bool on = flag(item);
-                canvas.text(item.title, {row.left + 14, row.top, row.right - 120, row.bottom}, label.handle, text,
+                canvas.text(item.title, {row.left + 18, row.top, row.right - 150, row.bottom}, label.handle, text,
                             DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
-                const RECT track{row.right - 100, row.top + 18, row.right - 20, row.bottom - 18};
-                canvas.round(track, on ? accent : RGB(70, 74, 86), track.bottom - track.top);
-                const int size = track.bottom - track.top - 8;
-                const int left = on ? track.right - 4 - size : track.left + 4;
-                canvas.round({left, track.top + 4, left + size, track.top + 4 + size}, RGB(245, 247, 250), size);
+                const RECT box{row.right - 136, row.top + 14, row.right - 14, row.bottom - 14};
+                if (on) canvas.slant_gradient(box, pink, orange, 10);
+                else canvas.slant(box, track_color, 10);
+                canvas.text(on ? L"ON" : L"OFF", box, button.handle, on ? text : dim, DT_VCENTER | DT_CENTER);
                 break;
             }
             case Kind::option: {
                 const auto& options = options_for(item.key);
-                canvas.text(item.title, {row.left + 14, row.top, row.right - 300, row.bottom}, label.handle, text,
+                canvas.text(item.title, {row.left + 18, row.top, row.right - 300, row.bottom}, label.handle, text,
                             DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
                 const RECT box{row.right - 280, row.top + 10, row.right - 4, row.bottom - 6};
-                canvas.round(box, hovering(Target::option, i) ? button_hover : button, 10);
-                canvas.text(options.empty() ? std::wstring{} : std::wstring(options[option_index(item)].label) + L"  \u25B8",
-                            box, label.handle, text, DT_VCENTER | DT_CENTER);
+                if (hovering(Target::option, i)) canvas.slant_gradient(box, pink, orange, 10);
+                else canvas.slant(box, tile, 10);
+                canvas.text(options.empty() ? std::wstring{} : upper(options[option_index(item)].label) + L"  \u25B6",
+                            box, button.handle, text, DT_VCENTER | DT_CENTER);
                 break;
             }
             }
         }
 
-        canvas.fill({0, footer_top, panel_width, panel_height}, bar);
+        canvas.fill({0, footer_top, panel_width, panel_height}, RGB(12, 10, 20));
+        canvas.gradient({0, footer_top, panel_width, footer_top + 3}, pink, orange);
         const std::wstring status = connected_
-            ? L"` / ~ key or Esc closes  \u00B7  wheel or \u2212/+ for fine steps  \u00B7  saved to launcher"
-            : L"Launcher not running: changes are not applied. Start CheekyRender on the desktop.";
-        canvas.text(status, {24, footer_top, panel_width - 24, panel_height}, small_font.handle,
-                    connected_ ? dim : RGB(255, 170, 90), DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+            ? L"` / ~ KEY OR ESC CLOSES   \u25C6   WHEEL OR \u2212/+ FOR FINE STEPS   \u25C6   SAVED TO LAUNCHER"
+            : L"LAUNCHER NOT RUNNING \u2014 CHANGES ARE NOT APPLIED. START CHEEKYRENDER ON THE DESKTOP.";
+        canvas.text(status, {24, footer_top + 3, panel_width - 24, panel_height}, small_font.handle,
+                    connected_ ? dim : orange, DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
 
         GdiFlush();
         const auto* source = static_cast<const std::uint32_t*>(canvas.pixels);
