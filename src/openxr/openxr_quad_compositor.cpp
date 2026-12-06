@@ -22,6 +22,7 @@
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 #include "profile_instruction_overlay.hpp"
+#include "vr_mod_menu.hpp"
 
 #include <algorithm>
 #include <array>
@@ -3432,6 +3433,7 @@ public:
     }
 
     ~Implementation() {
+        mod_menu_.reset();
         profile_overlay_.reset();
         if (display_age_shared_) {
             UnmapViewOfFile(display_age_shared_);
@@ -3929,7 +3931,7 @@ public:
                 };
             std::array<
                 const XrCompositionLayerBaseHeader*,
-                3U
+                5U
             > layers{};
             std::uint32_t layer_count{};
             std::uint32_t swapchain_wait_microseconds{};
@@ -4021,7 +4023,8 @@ public:
                     for (auto& view : submitted_views) view.fov = renderer_->shared_mono_fov();
                 }
                 renderer_->set_menu_cursor(
-                    current_game_state_ != GameState::driving
+                    current_game_state_ != GameState::driving &&
+                            !(mod_menu_ && mod_menu_->is_open())
                         ? menu_cursor_.query(transport_frame.producer_pid)
                         : std::nullopt
                 );
@@ -4176,6 +4179,22 @@ public:
                         std::cout << "Profile instructions unavailable in headset: "
                             << error.what() << "; use launcher instructions\n" << std::flush;
                     }
+                }
+            }
+
+            if (frame_state.shouldRender != XR_FALSE && !mod_menu_disabled_) {
+                try {
+                    if (!mod_menu_) {
+                        mod_menu_ = std::make_unique<mod_menu::VrModMenu>();
+                        std::cout << "VR mod menu: press Alt+Shift+M in game to open" << std::endl;
+                    }
+                    mod_menu_->frame(session_, device_.Get(), queue_.Get(), local_space_,
+                        last_head_pose_, layers.data(), layer_count,
+                        static_cast<std::uint32_t>(layers.size()));
+                } catch (const std::exception& error) {
+                    mod_menu_disabled_ = true;
+                    mod_menu_.reset();
+                    std::cout << "VR mod menu disabled: " << error.what() << std::endl;
                 }
             }
 
@@ -4635,6 +4654,7 @@ private:
             0U;
         std::optional<TrackedPose> relative_pose;
         if (orientation_valid && position_valid) {
+            last_head_pose_ = head.pose;
             observe_tracking_pose(head.pose);
             const TrackedPose absolute_pose{
                 {
@@ -4658,11 +4678,13 @@ private:
                 (GetAsyncKeyState('R') & 0x8000) != 0;
             const auto recenter_key_down =
                 ctrl_space_down || shift_alt_r_down;
+            const auto menu_recenter_requested =
+                mod_menu_ && mod_menu_->take_recenter_request();
             const auto recenter_requested = recenter_key_down &&
                 !recenter_key_down_ ||
                 (settings.flags & static_cast<std::uint32_t>(
                     ControlFlags::recenter_requested
-                )) != 0U;
+                )) != 0U || menu_recenter_requested;
             recenter_key_down_ = recenter_key_down;
             // A valid pose can arrive while a runtime is only synchronized or
             // visible.  Wait until the session is focused before choosing the
@@ -5374,6 +5396,9 @@ private:
     XrSwapchain swapchain_{XR_NULL_HANDLE};
     std::unique_ptr<ProfileInstructionOverlay> profile_overlay_;
     bool profile_overlay_disabled_{};
+    std::unique_ptr<mod_menu::VrModMenu> mod_menu_;
+    bool mod_menu_disabled_{};
+    std::optional<XrPosef> last_head_pose_;
     XrSwapchain hud_swapchain_{XR_NULL_HANDLE};
     XrEnvironmentBlendMode blend_mode_{XR_ENVIRONMENT_BLEND_MODE_OPAQUE};
     XrSystemProperties system_properties_{XR_TYPE_SYSTEM_PROPERTIES};
