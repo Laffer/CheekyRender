@@ -998,15 +998,22 @@ bool locate_descriptor_strides() noexcept {
     std::uintptr_t found{};UINT matches{};
     for(std::uintptr_t a=native_abi.starts-0x200;a<=native_abi.starts+0x200;a+=8)
         if(stride_table_at(a)){found=a;++matches;}
-    UINT64 start{};
-    if(matches!=1 || !guarded_read(native_abi.starts+8,&start,8) || !start)return false;
+    // The starts table (heap base per kind, entry 0 unused) always sits 112
+    // bytes before the strides table, as in the reference build.
+    const auto starts=found-112;
+    UINT64 table[7]{};
+    if(matches!=1 || !guarded_read(starts,table,sizeof(table)) || table[0])return false;
+    for(UINT i=1;i<7;++i) if(!table[i])return false;
+    const auto old_starts=native_abi.starts;
+    std::atomic_ref<std::uintptr_t>{native_abi.starts}.store(starts,std::memory_order_release);
     std::atomic_ref<std::uintptr_t>{native_abi.strides}.store(found,std::memory_order_release);
     relocated.store(true,std::memory_order_release);
     if(temporal_log) {
         char line[200]{};
-        std::snprintf(line,sizeof(line),"Native shadow descriptor strides relocated: rva=0x%llX (starts%+lld)",
+        std::snprintf(line,sizeof(line),"Native shadow descriptor tables relocated: strides rva=0x%llX starts rva=0x%llX (was 0x%llX)",
             static_cast<unsigned long long>(found-temporal_base),
-            static_cast<long long>(found)-static_cast<long long>(native_abi.starts));
+            static_cast<unsigned long long>(starts-temporal_base),
+            static_cast<unsigned long long>(old_starts-temporal_base));
         temporal_log(line);
     }
     return true;
@@ -1061,6 +1068,14 @@ void temporal_parameter(void* self,bool forward) noexcept {
            descriptor.encoding!=0x1BCB6B7D || descriptor.size!=allocation_size ||
            !descriptor.gpu || (descriptor.gpu&255U)) {
             if(history_requested)shadow_diag(sd_bad_packet);
+            static std::atomic<UINT> packet_detail{};
+            if(temporal_log && packet_detail.fetch_add(1)<6) {
+                char line[256]{};
+                std::snprintf(line,sizeof(line),"Shadow history diag: packet %s handle=0x%llX index=%llu gpu=0x%llX size=%u encoding=0x%X (expected size %u)",
+                    forward?"forward":"main",static_cast<unsigned long long>(handle),static_cast<unsigned long long>(index),
+                    static_cast<unsigned long long>(descriptor.gpu),descriptor.size,descriptor.encoding,allocation_size);
+                temporal_log(line);
+            }
             reject(bad_descriptor);return;
         }
         gpu=descriptor.gpu;
