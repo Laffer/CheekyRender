@@ -974,6 +974,34 @@ void temporal_report(UINT result,bool forward,UINT64 gpu,float previous,Identity
         temporal_results[4].load(),temporal_results[5].load(),temporal_results[6].load());
     temporal_log(line);
 }
+// Steam FH6 rejects the descriptor stride/start arrays resolved relative to a
+// flag byte. Dump the surrounding globals once so the right layout can be found.
+void dump_descriptor_globals(UINT64 stride,UINT64 start) noexcept {
+    static std::atomic<bool> dumped{};
+    if(!temporal_log || dumped.exchange(true))return;
+    char line[1024]{};
+    std::snprintf(line,sizeof(line),"Descriptor globals: strides rva=0x%llX starts rva=0x%llX strides[1]=%llu starts[1]=0x%llX",
+        static_cast<unsigned long long>(native_abi.strides-temporal_base),
+        static_cast<unsigned long long>(native_abi.starts-temporal_base),
+        static_cast<unsigned long long>(stride),static_cast<unsigned long long>(start));
+    temporal_log(line);
+    // Flag byte is starts-4. Dump qwords from flag-0x200 to flag+0x400 (non-zero only).
+    try {
+    const auto flag=native_abi.starts-4;
+    const auto begin=(flag-0x200)&~std::uintptr_t{7};
+    std::string row;
+    for(std::uintptr_t a=begin;a<flag+0x400;a+=8) {
+        UINT64 value{};
+        if(!guarded_read(a,&value,8) || !value)continue;
+        char item[64]{};
+        std::snprintf(item,sizeof(item)," %+lld:%llX",static_cast<long long>(a)-static_cast<long long>(flag),
+            static_cast<unsigned long long>(value));
+        row+=item;
+        if(row.size()>700) {temporal_log(("Descriptor globals (flag-relative):"+row).c_str());row.clear();}
+    }
+    if(!row.empty())temporal_log(("Descriptor globals (flag-relative):"+row).c_str());
+    }catch(...){}
+}
 void temporal_parameter(void* self,bool forward) noexcept {
     const bool requested=temporal_experiment_requested();
     const int previous_switch=temporal_switch_seen.exchange(requested?1:0,std::memory_order_relaxed);
@@ -1011,6 +1039,7 @@ void temporal_parameter(void* self,bool forward) noexcept {
         if(!guarded_read(native_abi.strides+8,&stride,8) || stride!=32 ||
            !guarded_read(native_abi.starts+8,&start,8) || !start) {
             if(history_requested)shadow_diag(sd_bad_stride_start);
+            dump_descriptor_globals(stride,start);
             reject(bad_descriptor);return;
         }
         const UINT64 index=((handle&0xFFFFFFFFU)>>8)+((handle>>32)>>15);

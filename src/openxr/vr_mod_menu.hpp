@@ -222,7 +222,10 @@ public:
 private:
     static constexpr UINT close_message = WM_APP + 0x4D;
     static constexpr DWORD toggle_scan_code = 0x29;
+    static constexpr UINT park_message = WM_APP + 0x4E;
     static constexpr long max_event_delta = 300;
+    static constexpr long repark_distance = 150;
+    static constexpr long settle_jump = 100;
 
     static std::atomic<MenuInput*>& instance() {
         static std::atomic<MenuInput*> value{nullptr};
@@ -237,12 +240,7 @@ private:
             GetPhysicalCursorPos(&cursor);
             saved_cursor_ = cursor;
             moves_ = 0; sum_dx_ = 0; sum_dy_ = 0; capped_ = 0;
-            // Park the real cursor away from screen edges so deltas are never clamped.
-            MONITORINFO monitor{sizeof(MONITORINFO)};
-            if (GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY), &monitor)) {
-                SetPhysicalCursorPos((monitor.rcMonitor.left + monitor.rcMonitor.right) / 2,
-                                     (monitor.rcMonitor.top + monitor.rcMonitor.bottom) / 2);
-            }
+            park_cursor();
             {
                 std::lock_guard lock{mutex_};
                 x_ = width_ * 0.5F; y_ = height_ * 0.5F;
@@ -262,6 +260,21 @@ private:
             std::cout << "VR mod menu closed: mouse moves=" << moves_ << " sum dx=" << sum_dx_
                       << " dy=" << sum_dy_ << " capped=" << capped_ << std::endl;
         }
+    }
+
+    // Moves the real cursor to the middle of its monitor so later moves are
+    // never clamped at a screen edge. The next hook event becomes the new
+    // baseline, so the coordinate space of the parked position never matters.
+    void park_cursor() {
+        POINT cursor{};
+        GetPhysicalCursorPos(&cursor);
+        MONITORINFO monitor{sizeof(MONITORINFO)};
+        if (GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY), &monitor)) {
+            SetPhysicalCursorPos((monitor.rcMonitor.left + monitor.rcMonitor.right) / 2,
+                                 (monitor.rcMonitor.top + monitor.rcMonitor.bottom) / 2);
+        }
+        has_last_pt_ = false;
+        settle_events_ = 3;
     }
 
     // A stalled render loop must never leave the user without a mouse.
@@ -313,11 +326,26 @@ private:
             std::lock_guard lock{self->mutex_};
             switch (message) {
             case WM_MOUSEMOVE: {
-                // Moves are swallowed, so the real cursor stays put and pt is
-                // the would-be position: the difference is this event's delta.
-                POINT current{};
-                GetPhysicalCursorPos(&current);
-                long dx = mouse->pt.x - current.x, dy = mouse->pt.y - current.y;
+                // Moves pass through so the real cursor really moves, and the
+                // delta is the difference between consecutive hook points. Both
+                // points come from the same coordinate space, so this holds at
+                // any display scaling (the cursor APIs and pt disagree at 150%).
+                if (!self->has_last_pt_) {
+                    self->last_pt_ = mouse->pt; self->park_pt_ = mouse->pt;
+                    self->has_last_pt_ = true;
+                    return CallNextHookEx(nullptr, code, message, data);
+                }
+                long dx = mouse->pt.x - self->last_pt_.x, dy = mouse->pt.y - self->last_pt_.y;
+                self->last_pt_ = mouse->pt;
+                // An event generated before a re-park can arrive after it; its
+                // jump across the screen is not user motion.
+                if (self->settle_events_ > 0) {
+                    --self->settle_events_;
+                    if (std::labs(dx) > settle_jump || std::labs(dy) > settle_jump) {
+                        self->park_pt_ = mouse->pt;
+                        return CallNextHookEx(nullptr, code, message, data);
+                    }
+                }
                 if (std::labs(dx) > max_event_delta || std::labs(dy) > max_event_delta) {
                     ++self->capped_;
                     dx = std::clamp(dx, -max_event_delta, max_event_delta);
@@ -326,7 +354,11 @@ private:
                 ++self->moves_; self->sum_dx_ += dx; self->sum_dy_ += dy;
                 self->x_ = std::clamp(self->x_ + static_cast<float>(dx), 0.0F, self->width_ - 1.0F);
                 self->y_ = std::clamp(self->y_ + static_cast<float>(dy), 0.0F, self->height_ - 1.0F);
-                break;
+                if (std::labs(mouse->pt.x - self->park_pt_.x) > repark_distance ||
+                    std::labs(mouse->pt.y - self->park_pt_.y) > repark_distance) {
+                    PostThreadMessageW(self->thread_id_.load(), park_message, 0, 0);
+                }
+                return CallNextHookEx(nullptr, code, message, data);
             }
             case WM_LBUTTONDOWN:
                 self->left_down_ = true;
@@ -362,6 +394,10 @@ private:
                 set_open(false);
                 continue;
             }
+            if (message.hwnd == nullptr && message.message == park_message) {
+                if (open_.load()) park_cursor();
+                continue;
+            }
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
@@ -377,6 +413,9 @@ private:
     std::atomic<std::uint64_t> last_poll_ms_{0};
     bool swallow_toggle_{};
     POINT saved_cursor_{};
+    POINT last_pt_{}, park_pt_{};
+    bool has_last_pt_{};
+    int settle_events_{};
     long long moves_{}, sum_dx_{}, sum_dy_{}, capped_{};
     std::mutex mutex_;
     std::uint64_t open_generation_{};
@@ -446,7 +485,8 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-enum class Kind { slider, toggle, option };
+// radio: one row per option of `key`; `min` is that row's option index.
+enum class Kind { slider, toggle, option, radio };
 
 struct Item {
     const wchar_t* key;
@@ -463,6 +503,18 @@ struct Section {
 // Live-applied launcher settings. Ranges and steps match the WPF launcher schema.
 inline const std::vector<Section>& sections() {
     static const std::vector<Section> value{
+        {L"Rendering", {
+            {L"mode", L"Mono", Kind::radio, 0, 0, 0},
+            {L"mode", L"Full-rate AFR", Kind::radio, 1, 0, 0},
+            {L"mode", L"Half-rate AFR", Kind::radio, 2, 0, 0},
+            {L"mode", L"AFW (PureDark)", Kind::radio, 3, 0, 0},
+            {L"mode", L"Full-rate AFR v2", Kind::radio, 4, 0, 0},
+            {L"mode", L"Half-rate AFR v2", Kind::radio, 5, 0, 0},
+            {L"mode", L"AFR v3 DLSS-FG", Kind::radio, 6, 0, 0},
+            {L"dlssFgMultiplier", L"DLSS-FG multiplier", Kind::option, 0, 1, 1},
+            {L"syncFps", L"Sync FPS", Kind::toggle, 0, 1, 1},
+            {L"frameBuffering", L"Frame buffering (AFR)", Kind::toggle, 0, 1, 1},
+        }},
         {L"View camera", {
             {L"seatX", L"Seat position X", Kind::slider, -0.2, 0.2, 0.001},
             {L"seatY", L"Seat position Y", Kind::slider, -0.2, 0.2, 0.001},
@@ -523,8 +575,15 @@ inline const std::vector<Section>& sections() {
 struct OptionValue { const wchar_t* value; const wchar_t* label; };
 inline const std::vector<OptionValue>& options_for(const std::wstring& key) {
     static const std::vector<OptionValue> vrs{{L"off", L"Off"}, {L"tier2-foveated", L"Tier-2 foveated"}};
+    static const std::vector<OptionValue> mode{{L"mono", L"Mono"}, {L"afr", L"Full-rate AFR"},
+        {L"afr-half", L"Half-rate AFR"}, {L"afw", L"AFW"}, {L"afr-v2", L"Full-rate AFR v2"},
+        {L"afr-half-v2", L"Half-rate AFR v2"}, {L"afr-dlss-fg", L"AFR v3 DLSS-FG"}};
+    static const std::vector<OptionValue> multiplier{{L"2", L"2x"}, {L"4", L"4x multi-frame"}};
     static const std::vector<OptionValue> none;
-    return key == L"vrsMode" ? vrs : none;
+    if (key == L"vrsMode") return vrs;
+    if (key == L"mode") return mode;
+    if (key == L"dlssFgMultiplier") return multiplier;
+    return none;
 }
 
 // ---------------------------------------------------------------------------
@@ -609,7 +668,7 @@ public:
     }
 
 private:
-    enum class Target { none, close, recenter, tab, track, minus, plus, toggle, option };
+    enum class Target { none, close, recenter, tab, track, minus, plus, toggle, option, radio };
     struct Region {
         RECT rect;
         Target target;
@@ -744,6 +803,9 @@ private:
             case Kind::option:
                 regions.push_back({{row.right - 280, row.top + 10, row.right - 4, row.bottom - 6}, Target::option, i});
                 break;
+            case Kind::radio:
+                regions.push_back({row, Target::radio, i});
+                break;
             }
         }
         return regions;
@@ -797,6 +859,13 @@ private:
             const auto& item = items[static_cast<std::size_t>(region.index)];
             const auto& options = options_for(item.key);
             if (!options.empty()) set_value(item, options[(option_index(item) + 1U) % options.size()].value);
+            break;
+        }
+        case Target::radio: {
+            const auto& item = items[static_cast<std::size_t>(region.index)];
+            const auto& options = options_for(item.key);
+            const auto choice = static_cast<std::size_t>(item.min);
+            if (choice < options.size()) set_value(item, options[choice].value);
             break;
         }
         case Target::none: break;
@@ -1026,6 +1095,16 @@ private:
                 if (on) canvas.slant_gradient(box, pink, orange, 10);
                 else canvas.slant(box, track_color, 10);
                 canvas.text(on ? L"ON" : L"OFF", box, button.handle, on ? text : dim, DT_VCENTER | DT_CENTER);
+                break;
+            }
+            case Kind::radio: {
+                const bool on = option_index(item) == static_cast<std::size_t>(item.min);
+                canvas.text(item.title, {row.left + 18, row.top, row.right - 190, row.bottom}, label.handle, text,
+                            DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+                const RECT box{row.right - 176, row.top + 14, row.right - 14, row.bottom - 14};
+                if (on) canvas.slant_gradient(box, pink, orange, 10);
+                else canvas.slant(box, hovering(Target::radio, i) ? tile_hover : track_color, 10);
+                canvas.text(on ? L"ACTIVE" : L"SELECT", box, button.handle, on ? text : dim, DT_VCENTER | DT_CENTER);
                 break;
             }
             case Kind::option: {
