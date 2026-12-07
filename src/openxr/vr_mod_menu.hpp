@@ -514,6 +514,9 @@ inline const std::vector<Section>& sections() {
             {L"dlssFgMultiplier", L"DLSS-FG multiplier", Kind::option, 0, 1, 1},
             {L"syncFps", L"Sync FPS", Kind::toggle, 0, 1, 1},
             {L"frameBuffering", L"Frame buffering (AFR)", Kind::toggle, 0, 1, 1},
+            {L"transportTripleBuffering", L"Transport triple buffering", Kind::toggle, 0, 1, 1},
+            {L"forceMinimize", L"Minimize mirror", Kind::toggle, 0, 1, 1},
+            {L"disableWarnings", L"Disable warnings", Kind::toggle, 0, 1, 1},
         }},
         {L"View camera", {
             {L"seatX", L"Seat position X", Kind::slider, -0.2, 0.2, 0.001},
@@ -562,6 +565,72 @@ inline const std::vector<Section>& sections() {
             {L"vrsRoundness", L"Center roundness", Kind::slider, 0.0, 1.0, 0.01},
             {L"vrsMiddleOffset", L"Middle region offset", Kind::slider, 0.0, 1.0, 0.01},
         }},
+        {L"DLSS-SR", {
+            {L"foveatedDlss", L"Override game DLSS-SR", Kind::toggle, 0, 1, 1},
+            {L"dlssSrMatchFoveated", L"Match foveated rendering", Kind::toggle, 0, 1, 1},
+            {L"dlssSrPreset", L"Model", Kind::option, 0, 1, 1},
+            {L"dlssSrUpscaleWidth", L"DLSS width", Kind::slider, 0.2, 1.0, 0.01},
+            {L"dlssSrUpscaleHeight", L"DLSS height", Kind::slider, 0.2, 1.0, 0.01},
+            {L"dlssSrHeightOffset", L"Height offset", Kind::slider, -1.0, 1.0, 0.01},
+            {L"dlssSrTransitionWidth", L"Transition width", Kind::slider, 0.0, 0.3, 0.01},
+            {L"dlssSrPeripheralDlaa", L"Peripheral DLAA (preset E)", Kind::toggle, 0, 1, 1},
+            {L"dlssSrPeripheralDlaaScale", L"DLAA scale (internal res)", Kind::slider, 0.2, 1.0, 0.01},
+            {L"dlssSrFixMotionBlur", L"Fix motion-vector blur", Kind::toggle, 0, 1, 1},
+        }},
+        {L"DLSS-FG", {
+            {L"dlssFgResolutionPercent", L"FG scale", Kind::option, 0, 1, 1},
+            {L"dlssFgSharpCenter", L"Enable FG foveation", Kind::toggle, 0, 1, 1},
+            {L"dlssFgPeripheralPercent", L"FG periphery scale", Kind::option, 0, 1, 1},
+            {L"dlssFgPeripheralMethod", L"FG periphery method", Kind::option, 0, 1, 1},
+            {L"dlssFgCenterWidth", L"Center width", Kind::slider, 0.2, 1.0, 0.01},
+            {L"dlssFgCenterHeight", L"Center height", Kind::slider, 0.2, 1.0, 0.01},
+            {L"dlssFgHeightOffset", L"Height offset", Kind::slider, -1.0, 1.0, 0.01},
+            {L"dlssFgTransitionWidth", L"Transition width", Kind::slider, 0.0, 0.3, 0.01},
+        }},
+        {L"Output", {
+            {L"foveatedOutput", L"Reduce output VRAM usage", Kind::toggle, 0, 1, 1},
+            {L"outputFocusWidth", L"Focus width", Kind::slider, 0.2, 1.0, 0.01},
+            {L"outputFocusHeight", L"Focus height", Kind::slider, 0.2, 1.0, 0.01},
+            {L"outputHeightOffset", L"Height offset", Kind::slider, -1.0, 1.0, 0.01},
+            {L"outputPeripheralScale", L"Periphery resolution", Kind::slider, 0.2, 1.0, 0.01},
+        }},
+        {L"DLSS NR", {
+            {L"dlssNeuralRendering", L"Enable NR (needs Load NR)", Kind::toggle, 0, 1, 1},
+            {L"foveatedDlssNr", L"Foveate DLSS-NR", Kind::toggle, 0, 1, 1},
+            {L"dlssNrPreset", L"Preset", Kind::option, 0, 1, 1},
+            {L"dlssNrDepthConvention", L"Depth convention", Kind::option, 0, 1, 1},
+            {L"dlssNrFoveationWidth", L"NR width", Kind::slider, 0.2, 1.0, 0.01},
+            {L"dlssNrFoveationHeight", L"NR height", Kind::slider, 0.2, 1.0, 0.01},
+            {L"dlssNrRoundness", L"NR shape roundness", Kind::slider, 0.0, 1.0, 0.01},
+            {L"dlssNrTransitionWidth", L"NR transition width", Kind::slider, 0.0, 0.3, 0.01},
+            {L"dlssNrWorkingScale", L"NR working scale", Kind::slider, 0.5, 1.0, 0.01},
+            {L"dlssNrAutomaticMask", L"Automatic mask", Kind::toggle, 0, 1, 1},
+            {L"dlssNrUiCorrection", L"UI correction", Kind::toggle, 0, 1, 1},
+        }},
+        {L"NR tuning", {
+            {L"dlssNrIntensity", L"NR intensity", Kind::slider, 0.0, 2.0, 0.01},
+            {L"dlssNrLocalToneStrength", L"Local tone", Kind::slider, 0.0, 2.0, 0.01},
+            {L"dlssNrLocalStructureStrength", L"Local structure", Kind::slider, 0.0, 2.0, 0.01},
+            {L"dlssNrSkinStructureStrength", L"Skin structure", Kind::slider, -1.0, 2.0, 0.01},
+            {L"dlssNrPaperWhiteScale", L"Paper-white", Kind::slider, 0.1, 4.0, 0.01},
+            {L"dlssNrHdrTransferStrength", L"HDR transfer", Kind::slider, 0.0, 2.0, 0.01},
+            {L"dlssNrColorStrength", L"Color strength", Kind::slider, 0.0, 2.0, 0.01},
+            {L"dlssNrMotionScaleXMultiplier", L"Motion scale X", Kind::slider, -2.0, 2.0, 0.001},
+            {L"dlssNrMotionScaleYMultiplier", L"Motion scale Y", Kind::slider, -2.0, 2.0, 0.001},
+        }},
+        {L"AFW history", {
+            {L"afwMovingHistory", L"Allow moving-object history", Kind::toggle, 0, 1, 1},
+            {L"afwNearHistoryCompensation", L"Compensate for vehicle movement", Kind::toggle, 0, 1, 1},
+            {L"afwMovingHistoryCutoffMetres", L"Moving-object cutoff", Kind::option, 0, 1, 1},
+            {L"afwHistoryCutoffMetres", L"Compensation cutoff", Kind::option, 0, 1, 1},
+            {L"afwHistoricalDepthVisibilityTolerance", L"Depth visibility tolerance", Kind::option, 0, 1, 1},
+            {L"afwMovingDetectionLevel", L"Moving-object detection", Kind::option, 0, 1, 1},
+            {L"afwMotionMatchLevel", L"Object-motion match", Kind::option, 0, 1, 1},
+            {L"afwPositionAmbiguityLevel", L"Position ambiguity", Kind::option, 0, 1, 1},
+            {L"afwDepthAmbiguityLevel", L"Depth ambiguity", Kind::option, 0, 1, 1},
+            {L"afwPackedDepthMotionLevel", L"Packed depth-motion match", Kind::option, 0, 1, 1},
+            {L"afwDllMotionIgnoreLevel", L"DLL motion-ignore", Kind::option, 0, 1, 1},
+        }},
         {L"Vehicle LOD", {
             {L"carLodEnabled", L"Vehicle LOD override", Kind::toggle, 0, 1, 1},
             {L"carLodDistanceScale", L"Distance scale", Kind::slider, 0.5, 5.0, 0.01},
@@ -583,6 +652,30 @@ inline const std::vector<OptionValue>& options_for(const std::wstring& key) {
     if (key == L"vrsMode") return vrs;
     if (key == L"mode") return mode;
     if (key == L"dlssFgMultiplier") return multiplier;
+    static const std::vector<OptionValue> sr_preset{{L"0", L"Game preset"}, {L"1", L"K (quality)"},
+        {L"2", L"L (stable/sharp)"}, {L"3", L"M (performance)"}};
+    static const std::vector<OptionValue> percent{{L"25", L"25%"}, {L"50", L"50%"}, {L"75", L"75%"},
+        {L"100", L"100% native"}};
+    static const std::vector<OptionValue> method{{L"0", L"Previous frame"}, {L"1", L"MV warping"},
+        {L"2", L"Bidirectional"}, {L"3", L"DLSS"}};
+    static const std::vector<OptionValue> nr_preset{{L"0", L"Default"}, {L"1", L"Preset 1"}};
+    static const std::vector<OptionValue> depth{{L"game", L"Game NGX flags"}, {L"normal", L"Normal"},
+        {L"reversed", L"Reversed"}};
+    static const std::vector<OptionValue> cutoff{{L"0.5", L"0.5 m"}, {L"1", L"1 m"}, {L"2", L"2 m"},
+        {L"5", L"5 m"}, {L"10", L"10 m"}, {L"0", L"No cutoff"}};
+    // Same values the launcher writes: 0.003 * 2^i, default stream formatting.
+    static const std::vector<OptionValue> tolerance{{L"0.003", L"Original"}, {L"0.006", L"2x"},
+        {L"0.012", L"4x"}, {L"0.024", L"8x"}, {L"0.048", L"16x"}, {L"0.096", L"32x"}, {L"0.192", L"64x"}};
+    static const std::vector<OptionValue> level{{L"0", L"Original"}, {L"1", L"2x"}, {L"2", L"4x"},
+        {L"3", L"8x"}, {L"4", L"16x"}, {L"5", L"32x"}, {L"6", L"64x"}};
+    if (key == L"dlssSrPreset") return sr_preset;
+    if (key == L"dlssFgResolutionPercent" || key == L"dlssFgPeripheralPercent") return percent;
+    if (key == L"dlssFgPeripheralMethod") return method;
+    if (key == L"dlssNrPreset") return nr_preset;
+    if (key == L"dlssNrDepthConvention") return depth;
+    if (key == L"afwMovingHistoryCutoffMetres" || key == L"afwHistoryCutoffMetres") return cutoff;
+    if (key == L"afwHistoricalDepthVisibilityTolerance") return tolerance;
+    if (key.starts_with(L"afw") && key.ends_with(L"Level")) return level;
     return none;
 }
 
